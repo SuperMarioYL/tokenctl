@@ -453,25 +453,30 @@ func TestTree_ConcurrentAdmitsRespectHardCeilingViaReservation(t *testing.T) {
 	wg.Wait()
 
 	// The reserved load held by all live admissions must not have let the gate
-	// admit unboundedly. With a 10k reserve against a 100k ceiling, no more
-	// than ~10 should ever be admitted concurrently (the (k-1)*reserve >=
-	// budget cutoff bites at k≈11).
+	// admit unboundedly. With a 10k reserve against a 100k ceiling, exactly the
+	// admissions whose own grant still fits pass: the gate read and the
+	// reservation placement are serialized by the tree's admitMu, so admission
+	// #11 observes load 100k >= budget and hard-denies
+	// (fix-admit-gate-check-reserve-race). The bound is deterministic, not
+	// scheduler-dependent.
 	if len(admitted) == 0 {
 		t.Fatal("expected at least one admission")
 	}
-	if len(admitted) > 999 {
+	if len(admitted) > 10 {
 		t.Fatalf("admitted %d concurrent requests against a 100k ceiling with 10k reservations — "+
 			"the check-then-act overshoot is not bounded", len(admitted))
 	}
 
 	// Effective load (consumed+reserved) on the root must not exceed budget by
-	// more than a small number of reservation grants. The bound is deliberately
-	// generous (5 grants) so the check-then-act burst that races N goroutines
-	// past the gate together stays flake-free under package-wide test contention
-	// while still catching the unbounded 200-admit case (no fix = ~2,000,000).
+	// more than the single in-flight request's own reservation grant: the last
+	// admission to pass the gate observed load < budget, then added exactly its
+	// own attribReserve while still holding the admitMu gate
+	// (fix-admit-gate-check-reserve-race). Under -race contention this bound
+	// is hit deterministically; the pre-fix code reached 250000 here (15 grants
+	// over) and failed CI on main twice.
 	load, _ := tr.root.effectiveLoad(time.Now())
-	if load > 100_000+50_000 {
-		t.Fatalf("root effective load = %d, want <= 150000 (bounded overshoot)", load)
+	if load > 100_000+10_000 {
+		t.Fatalf("root effective load = %d, want <= 110000 (1-grant bounded overshoot)", load)
 	}
 
 	// Releasing every admission must drain the reservation back to ~0.
@@ -674,13 +679,12 @@ func TestTree_WalletReservationBoundsAdmitsSequentially(t *testing.T) {
 // below that unbounded case.
 //
 // The leaf carries NO node budget so the wallet gate is the sole binding
-// constraint. Like the node-level reference test, the check-then-act gap
-// between reading walletEffectiveLoad and placing the reservation lets a burst
-// of concurrent admits race past together (the v0.2.0 design's documented
-// "bounded overshoot"); the wallet path's extra placement step makes that burst
-// fatter than the node path's, so the bound is deliberately generous but still
-// well below the 200-admit unbounded case. The tight, race-free proof of the
-// reservation mechanism itself lives in TestTree_WalletReservationBoundsAdmitsSequentially.
+// constraint. The tree's admitMu gate serializes the wallet gate read with
+// reservation placement (fix-admit-gate-check-reserve-race), so the pre-fix
+// check-then-act burst that raced past together is gone and the theoretical
+// bound of 10 concurrent 10k grants against a 100k ceiling now holds
+// deterministically. The tight, race-free proof of the reservation mechanism
+// itself lives in TestTree_WalletReservationBoundsAdmitsSequentially.
 func TestTree_ConcurrentAdmitsRespectWalletCeilingViaReservation(t *testing.T) {
 	tr, err := NewTree(&config.GroupConfig{Name: "org", Weight: 1}, nil)
 	if err != nil {
@@ -722,9 +726,11 @@ func TestTree_ConcurrentAdmitsRespectWalletCeilingViaReservation(t *testing.T) {
 	if len(admitted) == 0 {
 		t.Fatal("expected at least one admission past the wallet gate")
 	}
-	// Generous bound (theoretical 10) that absorbs the check-then-act burst
-	// flake-free, while still catching the unbounded 200-admit case (no fix).
-	if len(admitted) > 50 {
+	// The admitMu gate makes the theoretical bound of 10 concurrent 10k grants
+	// against a 100k ceiling deterministic (fix-admit-gate-check-reserve-race);
+	// pre-fix, the check-then-act burst admitted scheduling-dependent extra
+	// grants (hence the old generous bound of 50).
+	if len(admitted) > 10 {
 		t.Fatalf("admitted %d concurrent requests against a 100k wallet ceiling with 10k "+
 			"reservations — the wallet gate's check-then-act overshoot is not bounded",
 			len(admitted))

@@ -25,7 +25,7 @@ jobs:
           sudo apt-get install -y ffmpeg
           sudo curl -fsSL -o /usr/local/bin/ttyd https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64
           sudo chmod +x /usr/local/bin/ttyd
-          go install github.com/charmbracelet/vhs@latest
+          go install github.com/charmbracelet/vhs@v0.12.0
       - name: Render demo.gif
         run: |
           export PATH="$(go env GOPATH)/bin:$PATH"
@@ -34,6 +34,18 @@ jobs:
         run: |
           git config user.name  "${{ github.actor }}"
           git config user.email "${{ github.actor }}@users.noreply.github.com"
+          # On a tag push this job runs in detached HEAD at the tag commit.
+          # Committing there and pushing HEAD:main is rejected non-fast-forward
+          # whenever main has advanced past the tag (the site-provenance commit
+          # lands after every release), which failed the workflow at v0.15.0
+          # (run 33591105692). Instead: keep the rendered gif aside, rebase the
+          # commit target onto origin/main, and commit the gif there so the
+          # push fast-forwards. The binary and the render itself were built
+          # from the tagged source above, so the gif still depicts the release.
+          cp assets/demo.gif /tmp/demo.gif
+          git fetch origin main
+          git checkout -B render origin/main
+          cp /tmp/demo.gif assets/demo.gif
           git add assets/demo.gif
           git commit -m "chore: render demo gif" || { echo "no change"; exit 0; }
           git push origin HEAD:main

@@ -6,6 +6,45 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-09-17
+
+Concurrency-correctness + release-infrastructure fix iteration, fixes-only.
+Re-grilling the shipped v0.15.0 tag (HEAD 3da9c20) reproduced the budget-tree
+admission race that had twice failed CI on main, plus a structural demo-workflow
+push failure at the v0.15.0 tag.
+
+### Fixed
+- **A concurrent swarm could overshoot the hard ceiling past any bound.**
+  `Tree.Admit`'s hard-deny gate read `effectiveLoad` (internal/budget/tree.go:702)
+  and placed the in-flight reservation only later, after the wallet gate, the
+  soft-throttle checks and the Admission allocation (tree.go:774-781) — two
+  separate critical sections. N concurrent Admits could all observe
+  load < budget before any reservation landed and overshoot the ceiling by a
+  scheduling-dependent amount: reproduced locally with
+  `go test -race -count=40` reaching 250000 effective load against a 100000
+  budget with 10k reservations (the documented generous bound was 150000), and
+  the same test failed CI on main twice (runs 33591097083 at 240000 and
+  34183298402). Fix: hold a dedicated tree-level `admitMu` from the first gate
+  read to Admit's return so check and reserve are atomic — the overshoot is now
+  deterministically at most the single in-flight request's own reservation
+  grant. The regression test's overshoot bound is tightened from budget+5
+  grants to budget+1 grant, and the wallet mirror test's bound from 50 to the
+  theoretical 10 concurrent grants (MEDIUM).
+- **The demo workflow could no longer update the demo gif on a release.**
+  demo.yml committed the rendered gif on the detached tag HEAD and pushed
+  `HEAD:main`, which is rejected non-fast-forward whenever main has advanced
+  past the tag — exactly what happened at v0.15.0 (run 33591105692,
+  "! [rejected] HEAD -> main (fetch first)"), since the site-provenance commit
+  lands after each release. Fix: the commit step now fetches origin/main,
+  bases the gif commit there and pushes without force; the binary and render
+  still run against the tagged source (MEDIUM).
+
+### Changed
+- **demo workflow pins its render dependency.** `go install
+  github.com/charmbracelet/vhs@latest` is now pinned to v0.12.0 so gif renders
+  are reproducible and cannot break on an upstream vhs release (ttyd and the Go
+  toolchain were already pinned) (LOW).
+
 ## [0.15.0] - 2026-09-02
 
 Release-provenance hardening, fixes-only. The v0.14.0 tag shipped the Bedrock

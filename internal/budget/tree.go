@@ -111,6 +111,22 @@ type Tree struct {
 
 	state State
 
+	// admitMu closes the check-then-act window in Admit: the hard-deny gate
+	// reads effectiveLoad, and the matching reservation is only placed later
+	// (after the wallet gate, soft-throttle checks and Admission allocation).
+	// Without holding one lock across check + reserve, N concurrent Admits can
+	// all observe load < budget before any reservation lands and overshoot the
+	// hard ceiling by a scheduling-dependent, unbounded amount — reproduced at
+	// 2.5x the ceiling under -race contention and twice in CI
+	// (fix-admit-gate-check-reserve-race). Holding admitMu from the first gate
+	// read to Admit's return makes each admitted request's reservation visible
+	// to every subsequent gate read, bounding the overshoot deterministically
+	// to the single in-flight request's own attribReserve. This adds no new
+	// serialization class: Admit already runs a synchronous appendAudit bbolt
+	// write tx (serialized process-wide) per call, and no other path
+	// (Release/attribute/arbiter) acquires admitMu.
+	admitMu sync.Mutex
+
 	// log is the tree's structured logger. Admission lifecycle audit appends
 	// are synchronous (the store's AppendAudit runs a bbolt write tx); when that
 	// tx fails the event is lost forever unless the failure is surfaced here,
@@ -672,7 +688,12 @@ func (t *Tree) Admit(apiKey, provider, model string) (proxy.Admission, error) {
 	// Tier sub-ceiling hard-deny. Enforced BEFORE the node chain so an Opus
 	// swarm on a leaf whose parent budget has room is hard-denied at the tier
 	// ceiling while sibling Haiku traffic on the same leaf keeps flowing
-	// (feat_model_tier_override done-when).
+	// (feat_model_tier_override). The admitMu gate is held from here to
+	// Admit's return so every gate read below sees the reservations placed by
+	// admissions that already passed (fix-admit-gate-check-reserve-race).
+	t.admitMu.Lock()
+	defer t.admitMu.Unlock()
+
 	if tier != nil && tier.budget > 0 {
 		tl, _ := tier.effectiveLoad(now)
 		if tl+attribReserve >= tier.budget {
