@@ -234,8 +234,8 @@
   },
   "limitations": [
     {
-      "zh": "当前并发准入的预算检查与预留不是同一个原子操作，多个请求可能同时通过检查而超过额度。在修复前，不应将它用作并发流量的严格 token 上限。",
-      "en": "Concurrent admissions can exceed the configured budget because checking and reserving are separate operations. Until they are atomic, do not rely on tokenctl as a strict token cap for concurrent traffic."
+      "zh": "并发准入已把额度检查与预留放进同一个临界区，超出量被限制在单个在飞预留额度以内；预留是固定估算值，单个请求若实际用量超过该估算，仍可能把窗口推过上限。",
+      "en": "Concurrent admission serializes the ceiling check with the reservation, so a swarm overshoots by at most one in-flight reservation grant; the reservation is a fixed estimate, so a single request whose real usage exceeds it can still push a window past its ceiling."
     },
     {
       "zh": "计量依赖上游协议和 usage 字段；token 额度与实际货币费用不同，不能把示例数字当作账单。",
@@ -244,6 +244,10 @@
     {
       "zh": "本示例未验证 SSE 计量、在线抢占或真实供应商连接；这些需要各自环境的接入验证。",
       "en": "This example does not validate SSE metering, online preemption or live-provider connectivity; each needs integration validation in its environment."
+    },
+    {
+      "zh": "export 需要独占读取 BoltDB 存储文件，无法在 tokenctl up 运行期间读取同一文件；核对时需先停止代理，或对存储副本执行 export。",
+      "en": "export needs the BoltDB store file, which a running tokenctl up holds exclusively; stop the proxy, or point the export at a copy of the store, to reconcile."
     }
   ],
   "footer": {

@@ -100,8 +100,6 @@ The CLI provides init/up/top/export and the service exposes Prometheus metrics a
 
 ## Configuration
 
-Concurrent admissions can exceed the configured budget because checking and reserving are separate operations. Until they are atomic, do not rely on tokenctl as a strict token cap for concurrent traffic.
-
 See [tokenctl.example.yaml](configs/tokenctl.example.yaml). tree defines name/weight/budget/children and api_keys bind leaves; wallet supplies an aggregate ceiling. model_tiers supports model regexes, cost_multiplier and tier budgets; reset_policy supports hard/rollover/grace. pricing supplies export cost estimates. store.path is relative to the config directory; TLS, listen and metrics configure service addresses.
 
 ## Roadmap and scope
@@ -110,6 +108,8 @@ Budget trees, reservations, model tiers, reset policies, proxy metering and audi
 
 - Metering depends on upstream protocols and usage fields. Token budgets differ from monetary costs; example counters are not invoices.
 - This example does not validate SSE metering, online preemption or live-provider connectivity; each needs integration validation in its environment.
+- Concurrent admission serializes the ceiling check with the reservation, so a swarm overshoots by at most one in-flight reservation grant; the reservation is a fixed estimate, so a single request whose real usage exceeds it can still push a window past its ceiling.
+- export needs the BoltDB store file, which a running tokenctl up holds exclusively; stop the proxy, or point the export at a copy of the store, to reconcile.
 
 ![Terminal recording](assets/demo.gif) · [Recording script](docs/demo.tape)
 

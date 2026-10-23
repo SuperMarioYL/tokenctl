@@ -100,8 +100,6 @@ CLI 提供 init/up/top/export，服务公开 Prometheus 指标与快照。软件
 
 ## 配置
 
-当前并发准入的预算检查与预留不是同一个原子操作，多个请求可能同时通过检查而超过额度。在修复前，不应将它用作并发流量的严格 token 上限。
-
 完整示例见 [tokenctl.example.yaml](configs/tokenctl.example.yaml)。tree 定义 name/weight/budget/children，api_keys 绑定 leaf；wallet 提供总上限。model_tiers 支持模型名正则、cost_multiplier 和层级预算；reset_policy 支持 hard/rollover/grace。pricing 供 export 估算费用。store.path 相对配置目录解析；TLS、listen 与 metrics 配置服务地址。
 
 ## 路线图与范围
@@ -110,6 +108,8 @@ CLI 提供 init/up/top/export，服务公开 Prometheus 指标与快照。软件
 
 - 计量依赖上游协议和 usage 字段；token 额度与实际货币费用不同，不能把示例数字当作账单。
 - 本示例未验证 SSE 计量、在线抢占或真实供应商连接；这些需要各自环境的接入验证。
+- 并发准入已把额度检查与预留放进同一个临界区，超出量被限制在单个在飞预留额度以内；预留是固定估算值，单个请求若实际用量超过该估算，仍可能把窗口推过上限。
+- export 需要独占读取 BoltDB 存储文件，无法在 tokenctl up 运行期间读取同一文件；核对时需先停止代理，或对存储副本执行 export。
 
 ![Terminal recording](assets/demo.gif) · [Recording script](docs/demo.tape)
 
