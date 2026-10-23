@@ -472,15 +472,36 @@ func validateBudget(b *TokenBudget) error {
 
 // validateResetPolicy checks Mode is one of hard|rollover|grace and that the
 // mode-specific fields are present and valid.
+//
+// A mode-specific field that the active mode does not read is rejected rather
+// than accepted-and-discarded: defaultResetPolicy fills Mode="hard" when it is
+// omitted, so `reset_policy: {rollover_cap_pct: 50}` used to load as a hard
+// reset with the 50% carry silently dropped, and `{mode: hard, grace_period:
+// 10m}` silently dropped the grace period — the same silently-ignored config
+// surface the tier soft_throttle_at fix closed (fix-reset-policy-mode-field-
+// mismatch).
 func validateResetPolicy(p *ResetPolicy) error {
 	switch p.Mode {
 	case "hard":
-		// no extra fields required
+		// "hard" is also what an omitted mode defaults to, so name that in the
+		// error — the operator usually wrote no mode at all.
+		if p.RolloverCapPct != 0 {
+			return errors.New("rollover_cap_pct is set but mode is \"hard\" (the default when mode is omitted) — set mode: rollover to carry unspent budget into the next window")
+		}
+		if p.GracePeriod != "" {
+			return errors.New("grace_period is set but mode is \"hard\" (the default when mode is omitted) — set mode: grace to keep the old window's ceiling live past rollover")
+		}
 	case "rollover":
+		if p.GracePeriod != "" {
+			return errors.New("grace_period is set but mode is rollover — set mode: grace to use grace_period")
+		}
 		if p.RolloverCapPct <= 0 || p.RolloverCapPct > 100 {
 			return fmt.Errorf("rollover_cap_pct %v: must be in (0, 100]", p.RolloverCapPct)
 		}
 	case "grace":
+		if p.RolloverCapPct != 0 {
+			return errors.New("rollover_cap_pct is set but mode is grace — set mode: rollover to use rollover_cap_pct")
+		}
 		if p.GracePeriod == "" {
 			return errors.New("grace_period: required for grace mode")
 		}

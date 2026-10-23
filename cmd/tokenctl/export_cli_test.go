@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -337,5 +338,73 @@ model_tiers:
 				}
 			}
 		})
+	}
+}
+
+// TestExportCLIStoreHeldByRunningProxy is the regression for
+// fix-export-cannot-read-live-store. `tokenctl export` defaults its window to
+// the month-in-progress, i.e. it is meant to reconcile a live deployment, but
+// the store's BoltDB file is locked exclusively while `tokenctl up` runs — so
+// the export's own store.Open fails. Before the fix the operator saw a bare
+// `store: open <path>: timeout` prefixed with "is `tokenctl up` running?",
+// which misattributes the cause (the proxy IS running, which is exactly why the
+// open failed). The command must now name the lock and the remedy.
+//
+// The held store below stands in for the running proxy: bbolt's exclusive flock
+// is per open file description, so a second open of the same path contends
+// exactly as a second process would.
+func TestExportCLIStoreHeldByRunningProxy(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "tokenctl.yaml")
+	dbPath := filepath.Join(dir, "tokenctl.db")
+
+	cfg := `version: v0.1
+listen: ":8080"
+store:
+  path: tokenctl.db
+metrics:
+  listen: ":9090"
+  path: /metrics
+providers:
+  - name: claude
+    upstream: https://api.anthropic.com
+tree:
+  name: acme
+  weight: 100
+  budget:
+    tokens: 1000000
+    window: 24h
+    soft_throttle_at: 0.8
+api_keys:
+  - key: alice-key
+    group: acme
+`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	held, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("hold store open: %v", err)
+	}
+	defer held.Close()
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	err = runExport(context.Background(), cmd, cfgPath, "2026-08", "csv")
+	if err == nil {
+		t.Fatal("runExport succeeded while the store was held, want the lock-contention error")
+	}
+	if !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("runExport err = %v, want it to wrap store.ErrLocked", err)
+	}
+	for _, want := range []string{"tokenctl up", "stop"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("runExport err = %v, want it to mention %q so the operator knows the cause and the remedy", err, want)
+		}
+	}
+	if out.Len() != 0 {
+		t.Errorf("runExport wrote %q to stdout on the lock failure, want nothing", out.String())
 	}
 }

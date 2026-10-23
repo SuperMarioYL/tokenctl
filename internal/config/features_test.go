@@ -154,6 +154,39 @@ tree:
 	}
 }
 
+// TestLoadResetPolicyRejectsUnusedField is the regression for
+// fix-reset-policy-mode-field-mismatch: a mode-specific field the active mode
+// does not read must be rejected, not accepted and silently discarded. The
+// bare-scalar/object cases in TestLoadResetPolicyBareScalar stay valid; these
+// are the mismatches that used to load with the field dropped.
+func TestLoadResetPolicyRejectsUnusedField(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{name: "rollover_pct_without_mode", yaml: "{rollover_cap_pct: 50}"},
+		{name: "rollover_pct_with_hard", yaml: "{mode: hard, rollover_cap_pct: 50}"},
+		{name: "grace_period_with_hard", yaml: "{mode: hard, grace_period: 10m}"},
+		{name: "grace_period_with_rollover", yaml: "{mode: rollover, rollover_cap_pct: 50, grace_period: 10m}"},
+		{name: "rollover_pct_with_grace", yaml: "{mode: grace, grace_period: 10m, rollover_cap_pct: 50}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "tokenctl.yaml")
+			body := "providers:\n  - name: claude\n    upstream: https://api.anthropic.com\n" +
+				"tree:\n  name: org\n  weight: 100\n  budget:\n    tokens: 10000\n    window: 1h\n" +
+				"  reset_policy: " + tc.yaml + "\n"
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatalf("Load(reset_policy: %s) succeeded, want an error (the field is not read by that mode and would be silently discarded)", tc.yaml)
+			}
+		})
+	}
+}
+
 // TestLoadPricing covers the pricing block parse + validation.
 func TestLoadPricing(t *testing.T) {
 	dir := t.TempDir()

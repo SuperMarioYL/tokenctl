@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SuperMarioYL/tokenctl/internal/config"
 )
@@ -234,6 +235,136 @@ func TestTree_TierCapWithConcurrentReservation(t *testing.T) {
 	}
 	for _, a := range held {
 		a.Release()
+	}
+}
+
+// ---------------------------------------------------------------------------
+// fix-tier-reserve-gate-fail-closed
+// ---------------------------------------------------------------------------
+
+// productionTierTree builds the canonical tier fixture on a tree that keeps the
+// PRODUCTION reserve estimate (defaultReserveEstimate, never overridden by
+// runProxyCtx) and a stopped arbiter. Unlike tierTree it deliberately does NOT
+// call SetReserveEstimate, because the defect it guards is only observable with
+// the shipped default.
+func productionTierTree(t *testing.T, tiers []config.ModelTier) *Tree {
+	t.Helper()
+	tr, err := NewTree(budgetNode("org", 1, 1_000_000_000, 0.999), nil)
+	if err != nil {
+		t.Fatalf("NewTree: %v", err)
+	}
+	tr.arb.shutdown()
+	t.Cleanup(func() { _ = tr.Close() })
+	if err := tr.Bind("k", "org"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if err := tr.SetModelTiers(tiers); err != nil {
+		t.Fatalf("SetModelTiers: %v", err)
+	}
+	if tr.reserveEstimate != defaultReserveEstimate {
+		t.Fatalf("test precondition: reserveEstimate = %d, want the production default %d", tr.reserveEstimate, defaultReserveEstimate)
+	}
+	return tr
+}
+
+// TestTree_TierSmallBudgetAdmitsFirstRequestWithProductionReserve is the
+// regression for fix-tier-reserve-gate-fail-closed: the tier hard-deny gate
+// used to compare tl+attribReserve >= tier.budget, so a tier whose budget was
+// <= attribReserve (the shipped reserve estimate of 8000 scaled by the tier's
+// cost_multiplier) denied EVERY request, including the first one at zero usage.
+// With the canonical opus fixture (1000-token tier, cost_multiplier 10) and the
+// PRODUCTION reserve default the first admit must succeed; only once the
+// credited tier load reaches the configured ceiling may it hard-deny. Fails on
+// the unfixed code, which returned ErrTierDenied at 0% usage because
+// 0+8000*10 >= 1000.
+func TestTree_TierSmallBudgetAdmitsFirstRequestWithProductionReserve(t *testing.T) {
+	tr := productionTierTree(t, opusHaikuTiers())
+
+	// 100 raw Opus tokens * mult 10 = 1000 attributed, exactly the tier ceiling.
+	adm, err := tr.Admit("k", "claude", "claude-opus-4-20250514")
+	if err != nil {
+		t.Fatalf("first Opus Admit at 0%% usage = %v, want nil (a tier budget below the reserve estimate must not close the tier permanently)", err)
+	}
+	adm.AddInput(100)
+	adm.Release()
+
+	if got := opusTierConsumed(tr); got != 1000 {
+		t.Fatalf("opus tier consumed = %d, want 1000 (100 raw * mult 10)", got)
+	}
+	// Now the configured ceiling is reached, so the deny is the real one.
+	if _, err := tr.Admit("k", "claude", "claude-opus-4-20250514"); !errors.Is(err, ErrTierDenied) {
+		t.Fatalf("Opus Admit at the 1000-token ceiling = %v, want ErrTierDenied", err)
+	}
+	// Sibling Haiku traffic is unaffected.
+	admH, err := tr.Admit("k", "claude", "claude-haiku-3-5")
+	if err != nil {
+		t.Fatalf("Haiku Admit after the Opus ceiling = %v, want nil", err)
+	}
+	admH.Release()
+}
+
+// TestTree_TierCeilingNotEnforcedEarly pins the second half of
+// fix-tier-reserve-gate-fail-closed: the tier ceiling must fire at the budget
+// the operator configured, not at budget-attribReserve. A 100000-token tier
+// with the production 8000-token reserve used to hard-deny at 92000 (92%).
+func TestTree_TierCeilingNotEnforcedEarly(t *testing.T) {
+	tr := productionTierTree(t, []config.ModelTier{{
+		Name: "opus", Pattern: "claude-opus.*", CostMultiplier: 1,
+		BudgetTokensPerWindow: &config.TokenBudget{Tokens: 100_000, Window: "1h", SoftThrottleAt: 0.999},
+	}})
+
+	adm, err := tr.Admit("k", "claude", "claude-opus-4-20250514")
+	if err != nil {
+		t.Fatalf("first Admit: %v", err)
+	}
+	adm.AddInput(92_000) // 100000 - 8000: the pre-fix early-enforcement point
+	adm.Release()
+
+	adm2, err := tr.Admit("k", "claude", "claude-opus-4-20250514")
+	if err != nil {
+		t.Fatalf("Admit at 92000/100000 (92%%) = %v, want nil (the tier ceiling must fire at the configured budget, not at budget-attribReserve)", err)
+	}
+	adm2.AddInput(8_000) // now exactly at the ceiling
+	adm2.Release()
+
+	if got := opusTierConsumed(tr); got != 100_000 {
+		t.Fatalf("opus tier consumed = %d, want 100000", got)
+	}
+	if _, err := tr.Admit("k", "claude", "claude-opus-4-20250514"); !errors.Is(err, ErrTierDenied) {
+		t.Fatalf("Admit at the 100000-token ceiling = %v, want ErrTierDenied", err)
+	}
+}
+
+// TestTree_TierGateAdmitsSameGrantsAsNodeCeiling asserts the tier gate no longer
+// admits one grant fewer than an identically sized node ceiling: with a
+// 100000-token ceiling and a 10000-token reserve, exactly 10 concurrent grants
+// fit (the pre-fix tier gate stopped at 9).
+func TestTree_TierGateAdmitsSameGrantsAsNodeCeiling(t *testing.T) {
+	tr := productionTierTree(t, []config.ModelTier{{
+		Name: "opus", Pattern: "claude-opus.*", CostMultiplier: 1,
+		BudgetTokensPerWindow: &config.TokenBudget{Tokens: 100_000, Window: "1h", SoftThrottleAt: 0.999},
+	}})
+	tr.SetReserveEstimate(10_000)
+
+	var held []*Admission
+	for i := 0; i < 50; i++ {
+		a, err := tr.Admit("k", "claude", "claude-opus-4-20250514")
+		if err != nil {
+			break
+		}
+		held = append(held, a.(*Admission))
+	}
+	if len(held) != 10 {
+		t.Fatalf("tier gate admitted %d grants against a 100000-token ceiling with 10000-token reservations, want 10 (the node chain's bound)", len(held))
+	}
+	if load, _ := tr.tiers[0].effectiveLoad(time.Now()); load != 100_000 {
+		t.Fatalf("tier effective load = %d, want 100000", load)
+	}
+	for _, a := range held {
+		a.Release()
+	}
+	if load, _ := tr.tiers[0].effectiveLoad(time.Now()); load != 0 {
+		t.Fatalf("after releasing all grants, tier load = %d, want 0", load)
 	}
 }
 

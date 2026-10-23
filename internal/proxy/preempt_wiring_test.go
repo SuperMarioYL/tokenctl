@@ -48,6 +48,7 @@ type wireTree struct{ adm *wireAdmission }
 
 func (t *wireTree) Admit(string, string, string) (Admission, error) { return t.adm, nil }
 func (t *wireTree) Snapshot() any                                   { return struct{}{} }
+func (t *wireTree) GroupForKey(string) string                       { return "org.low" }
 
 // wireProvider points the proxy at a test upstream and recognises everything.
 type wireProvider struct{ upstream *url.URL }

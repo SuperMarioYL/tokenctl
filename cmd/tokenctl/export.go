@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/signal"
@@ -67,7 +68,16 @@ func runExport(ctx context.Context, cmd *cobra.Command, cfgPath, window, format 
 	}
 	state, err := store.Open(cfg.Store.Path)
 	if err != nil {
-		return fmt.Errorf("open store: %w (is `tokenctl up` running? export needs read access to %s)", err, cfg.Store.Path)
+		// The store's BoltDB file is locked exclusively while `tokenctl up` is
+		// running, so a live-proxy reconciliation cannot open it at all (and
+		// bbolt's ReadOnly mode does not help — LOCK_SH is blocked by the same
+		// exclusive holder). Say that plainly instead of surfacing a bare
+		// "timeout" that reads like a missing store
+		// (fix-export-cannot-read-live-store).
+		if errors.Is(err, store.ErrLocked) {
+			return fmt.Errorf("cannot read %s: %w — stop `tokenctl up` and retry, or copy the store file and point --config at the copy", cfg.Store.Path, err)
+		}
+		return fmt.Errorf("open store: %w", err)
 	}
 	defer state.Close()
 

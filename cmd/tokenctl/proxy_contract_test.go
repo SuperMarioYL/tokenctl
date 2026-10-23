@@ -21,8 +21,8 @@ import (
 // tree-weighting contract through the REAL `tokenctl up` proxy path. It
 // pre-seeds the BoltDB counters (so the live tree restores a known consumed
 // level at boot), starts runProxyCtx against an httptest upstream, sends ONE
-// request per case, and asserts the (status code, X-TokenCtl-Reason) pair for
-// every shipped admission outcome:
+// request per case, and asserts the (status code, X-TokenCtl-Reason,
+// X-TokenCtl-Group) triple for every shipped admission outcome:
 //
 //	admitted (200) · unknown_key (401) · missing_api_key (401) ·
 //	soft_throttle (429) · leaf budget_exceeded (429) · wallet budget_exceeded (429)
@@ -155,6 +155,19 @@ api_keys:
 			// soft-throttle response contract).
 			if tc.wantReason == "soft_throttle" && resp.Header.Get("Retry-After") == "" {
 				t.Fatalf("soft_throttle response missing Retry-After header (body=%q)", body)
+			}
+			// Every rejection of a BOUND key must name the leaf the request
+			// belonged to, so a client can tell which bucket a 429 came from
+			// (fix-deny-response-missing-group-header). A 200 carries the same
+			// header from the success path, and an unbound/missing key has no
+			// bucket to name, so the header must be absent there.
+			gotGroup := resp.Header.Get("X-TokenCtl-Group")
+			wantGroup := "acme.alice"
+			if tc.wantReason == "unknown_key" || tc.wantReason == "missing_api_key" {
+				wantGroup = ""
+			}
+			if gotGroup != wantGroup {
+				t.Fatalf("X-TokenCtl-Group = %q, want %q (reason=%q body=%q)", gotGroup, wantGroup, tc.wantReason, body)
 			}
 
 			// Shut the proxy down cleanly.

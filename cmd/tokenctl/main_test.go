@@ -321,9 +321,12 @@ func TestRunProxyWiresModelTiers(t *testing.T) {
 	// Large node + leaf budgets (soft_throttle_at=1.0 so only hard-denies fire)
 	// and NO wallet — so the ONLY binding constraint is the opus tier
 	// sub-ceiling. The tier carries cost_multiplier=10 + a 1000-token
-	// budget_tokens_per_window; with the default 8000-token reserve the
-	// attributed reservation (80000) exceeds the tier ceiling on the first
-	// Opus admit, exercising the tier hard-deny path.
+	// budget_tokens_per_window, and its windowed counter is pre-seeded at that
+	// ceiling (the "__tier__<name>" store key SetModelTiers restores), so the
+	// FIRST Opus admit exercises the tier hard-deny path. Seeding is what puts
+	// the tier at its ceiling: the gate compares the tier's own
+	// consumed+reserved load against the budget, so a fresh window admits until
+	// the tier actually reaches 1000 (fix-tier-reserve-gate-fail-closed).
 	cfg := fmt.Sprintf(`version: v0.1
 listen: %q
 store:
@@ -363,6 +366,9 @@ model_tiers:
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	// Put the opus tier at its 1000-token sub-ceiling before boot so the tier
+	// deny fires on the first request. The key mirrors budget.tierCounterKey().
+	seedCounters(t, filepath.Join(dir, "tokenctl.db"), map[string]int64{"__tier__opus": 1000})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

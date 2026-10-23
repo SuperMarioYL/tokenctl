@@ -58,6 +58,14 @@ import (
 type Tree interface {
 	Admit(apiKey, provider, model string) (Admission, error)
 	Snapshot() any
+
+	// GroupForKey resolves an inbound api key to the dotted leaf path it is
+	// bound to, or "" when no leaf claims it. Admit cannot supply this on the
+	// error path (it returns no ticket there), but the admission contract
+	// documents the leaf path in X-TokenCtl-Group on a deny, so the proxy needs
+	// a way to label a rejection with the bucket it belonged to
+	// (fix-deny-response-missing-group-header).
+	GroupForKey(apiKey string) string
 }
 
 // Admission is the per-request ticket Tree.Admit issues.
@@ -302,7 +310,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 	adm, err := s.tree.Admit(apiKey, prov.Name(), model)
 	if err != nil {
-		s.writeAdmitError(w, err, model)
+		s.writeAdmitError(w, err, model, apiKey)
 		return
 	}
 	defer adm.Release()
@@ -330,7 +338,17 @@ func (s *Server) matchProvider(r *http.Request) providers.Provider {
 	return nil
 }
 
-func (s *Server) writeAdmitError(w http.ResponseWriter, err error, model string) {
+// writeAdmitError translates a Tree.Admit error into the HTTP rejection the
+// contract documents. Every branch also stamps X-TokenCtl-Group with the leaf
+// the api key is bound to, so a client can tell which bucket a 429 belongs to
+// (a leaf deny, an ancestor deny and a wallet deny all surface as
+// budget_exceeded) — the same header the preempt path sets. An unbound key
+// resolves to "" and therefore carries no group, which is correct: there is no
+// bucket to name (fix-deny-response-missing-group-header).
+func (s *Server) writeAdmitError(w http.ResponseWriter, err error, model, apiKey string) {
+	if group := s.tree.GroupForKey(apiKey); group != "" {
+		w.Header().Set("X-TokenCtl-Group", group)
+	}
 	switch {
 	case errors.Is(err, ErrUnknownKey):
 		w.Header().Set("X-TokenCtl-Reason", "unknown_key")

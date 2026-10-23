@@ -9,7 +9,7 @@
 
 **为组织、团队和开发者配置 token 预算，通过反向代理归账、控制准入并提供运行指标。**
 
-`v0.15.0` · `Go 1.24+` · [Apache-2.0](LICENSE)
+`v0.17.0` · `Go 1.24+` · [Apache-2.0](LICENSE)
 
 [Website](https://tokenctl.lei6393.com) · [Demo record](docs/demo-results.json)
 

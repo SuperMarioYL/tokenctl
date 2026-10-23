@@ -6,6 +6,64 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-10-24
+
+Correctness + provenance fix iteration, fixes-only. Re-grilling the shipped
+v0.16.0 tree (HEAD c0c400f) by building and executing the code reproduced four
+defects in shipped behaviour — including a fail-closed inversion of the
+per-model-tier sub-ceiling — plus the release-provenance drift the v0.16.0 bump
+left behind.
+
+### Fixed
+- **A small model-tier sub-ceiling denied 100% of its traffic.** `Tree.Admit`'s
+  tier hard-deny gate compared `tl+attribReserve >= tier.budget`
+  (internal/budget/tree.go:697-705), adding the request's own reserve grant to
+  the observed tier load, while the node chain deliberately compares only
+  `load >= n.budget.Tokens` (tree.go:719-730) and lets the reservation placed
+  under `admitMu` bound the next admission. With the shipped reserve default
+  (8000, and `SetReserveEstimate` is never called by `runProxyCtx`, so there is
+  no config knob for it) any tier whose `budget_tokens_per_window.tokens` was
+  <= reserve x cost_multiplier denied every request forever, including the first
+  one at 0% usage: reproduced with the project's own canonical opus fixture
+  (1000-token tier, cost_multiplier 10) returning `ErrTierDenied` on the first
+  `Admit`. Larger tiers were also enforced early, at `budget - attribReserve`
+  (92% for a 100000-token tier at multiplier 1), and a concurrent swarm got one
+  grant fewer than the identically sized node ceiling. Fix: compare
+  `tl >= tier.budget` so the tier ceiling fires at the configured budget with the
+  same 1-grant-bounded overshoot as every other ceiling (HIGH).
+- **429 responses did not say which bucket denied.** `internal/proxy/proxy.go`
+  documents that a hard deny emits `X-TokenCtl-Group` with the leaf path, and the
+  preempt path sets it, but `writeAdmitError` never did — so a client could not
+  tell a leaf-budget deny from an ancestor-budget deny from a wallet deny, even
+  though the audit log records the deciding node. Reproduced end-to-end through
+  the real `runProxyCtx` path: `status=429 reason="budget_exceeded" group=""`.
+  Fix: resolve the inbound api key to its leaf (`Tree.GroupForKey`, implemented
+  from the tree's existing `leafByKey` map) and stamp `X-TokenCtl-Group` on every
+  rejection; the reason codes are unchanged (MEDIUM).
+- **`reset_policy` silently discarded mode-specific fields.** `validateResetPolicy`
+  (internal/config/config.go) accepted any combination of mode and mode-specific
+  field, and `defaultResetPolicy` forces mode `hard` when it is omitted — so
+  `reset_policy: {rollover_cap_pct: 50}` loaded as a hard reset with the 50%
+  carry dropped, and `{mode: hard, grace_period: 10m}` dropped the grace period.
+  Fix: reject a field the active mode does not read, naming the mode that does
+  (MEDIUM).
+- **`tokenctl export` failed against the deployment it exists to reconcile.**
+  The store's scan methods were documented as safe while the proxy is live, and
+  `export` defaults its window to the month-in-progress, but `store.Open` takes
+  bbolt's exclusive flock — so a second process could not open the store at all
+  while `tokenctl up` held it, and the CLI reported the bare `store: open ...:
+  timeout` prefixed with "is `tokenctl up` running?" (the proxy running was
+  exactly the cause). bbolt's `ReadOnly` mode does not help: it takes `LOCK_SH`,
+  which the exclusive holder blocks identically. Fix: classify the failure as
+  `store.ErrLocked` and report the cause and the remedy, and correct the two doc
+  comments that promised live-safe reads (MEDIUM).
+- **The version-lockstep guard missed every surface but `main.Version`.** The
+  v0.16.0 release commit claimed a full provenance bump but left `README.md` and
+  `README.en.md` advertising `v0.15.0`, because nothing read the VERSION file,
+  either README or `web/site.json`. Fix: the guard now asserts the VERSION file,
+  both README release badges and `web/site.json`'s `meta.content_version` all
+  agree with `main.Version`, and the stale badges are bumped to v0.17.0 (MEDIUM).
+
 ## [0.16.0] - 2026-09-17
 
 Concurrency-correctness + release-infrastructure fix iteration, fixes-only.

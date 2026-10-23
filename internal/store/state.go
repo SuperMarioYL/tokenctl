@@ -63,11 +63,21 @@ type counterRecord struct {
 	WindowStart time.Time `json:"window_start"`
 }
 
+// ErrLocked reports that the BoltDB file is already held by another process.
+// bbolt locks the file exclusively for a read-write open, so a live
+// `tokenctl up` makes a second process's open fail (after openTimeout) with a
+// bare "timeout"; wrapping it in this sentinel lets the caller say what
+// actually happened and what to do about it
+// (fix-export-cannot-read-live-store). bbolt's ReadOnly mode does not help —
+// it takes LOCK_SH, which an exclusive holder blocks just the same.
+var ErrLocked = errors.New("store: database is locked by another process")
+
 // Open creates (or opens) the BoltDB file at path and starts the flusher.
 //
 // The directory containing path is created if missing. Returns an error when
 // the file is held open by another process (bbolt acquires an exclusive flock
-// and times out after openTimeout).
+// and times out after openTimeout); that case is wrapped in ErrLocked so the
+// caller can produce an actionable message.
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("store: empty path")
@@ -77,6 +87,9 @@ func Open(path string) (*Store, error) {
 	}
 	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: openTimeout})
 	if err != nil {
+		if errors.Is(err, bolt.ErrTimeout) {
+			return nil, fmt.Errorf("%w: %s is held exclusively by another process (a running `tokenctl up` holds the store open)", ErrLocked, path)
+		}
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -179,8 +192,10 @@ func (s *Store) AppendAudit(e budget.AuditEvent) error {
 // ScanAudit iterates the append-only audit log in insertion order (ascending
 // monotonic id) and calls fn for each event. fn returning false stops the scan.
 // Used by `tokenctl export` to reconstruct a window's spend from release
-// events (feat_cost_export_reconcile). Read-only — safe to run while the proxy
-// is live.
+// events (feat_cost_export_reconcile). The scan itself takes no lock and does
+// not write, but reaching it still requires Open, which bbolt locks exclusively
+// — so a separate `tokenctl export` process cannot read the log while a live
+// proxy holds the file (fix-export-cannot-read-live-store).
 func (s *Store) ScanAudit(fn func(budget.AuditEvent) bool) error {
 	if fn == nil {
 		return nil
@@ -209,7 +224,8 @@ func (s *Store) ScanAudit(fn func(budget.AuditEvent) bool) error {
 // ScanCounters iterates the persisted per-group windowed counters and calls fn
 // for each. fn returning false stops the scan. Used by `tokenctl export` to
 // reconcile the audit-derived token sums against the windowed snapshot
-// (feat_cost_export_reconcile). Read-only.
+// (feat_cost_export_reconcile). Like ScanAudit the scan takes no lock, but Open
+// still needs the file (see ScanAudit).
 func (s *Store) ScanCounters(fn func(group string, consumed int64, windowStart time.Time) bool) error {
 	if fn == nil {
 		return nil

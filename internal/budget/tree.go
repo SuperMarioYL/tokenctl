@@ -695,8 +695,22 @@ func (t *Tree) Admit(apiKey, provider, model string) (proxy.Admission, error) {
 	defer t.admitMu.Unlock()
 
 	if tier != nil && tier.budget > 0 {
+		// Compare the observed tier load against the ceiling WITHOUT adding
+		// this request's own reserve, exactly as the node chain below does
+		// (load >= n.budget.Tokens). Adding attribReserve here made the gate
+		// stricter than every other ceiling in two visible ways
+		// (fix-tier-reserve-gate-fail-closed): a tier whose budget was
+		// <= attribReserve denied EVERY request forever, including the first
+		// one at zero usage (tl=0, so 0+attribReserve >= budget already held —
+		// the shipped default reserve of 8000 meant any tier budget under
+		// 8000*cost_multiplier was permanently closed, with no config knob to
+		// change it), and a larger tier fired early at budget-attribReserve
+		// instead of at the ceiling the operator configured. The reservation
+		// placed on the tier below (under admitMu) is what bounds the next
+		// admission, so the overshoot stays deterministically at most this
+		// request's own grant — the same bound the node chain documents.
 		tl, _ := tier.effectiveLoad(now)
-		if tl+attribReserve >= tier.budget {
+		if tl >= tier.budget {
 			tier.bumpDenies()
 			t.deniesTotal.Add(1)
 			t.appendAudit(AuditEvent{At: now, Kind: "deny", Reason: "budget_exceeded_tier", Group: leaf.path, Provider: provider, Model: model})
@@ -841,6 +855,18 @@ func chainToRoot(n *node) []*node {
 
 // GroupPath returns the dotted leaf path for this admission.
 func (a *Admission) GroupPath() string { return a.leaf.path }
+
+// GroupForKey resolves an inbound api key to the dotted leaf path it is bound
+// to, or "" when no leaf claims it. The proxy uses it to label a rejection with
+// the bucket the request belonged to (X-TokenCtl-Group on the deny path), which
+// Admit cannot supply because it returns no ticket on the error path
+// (fix-deny-response-missing-group-header).
+func (t *Tree) GroupForKey(apiKey string) string {
+	if leaf, ok := t.leafByKey[apiKey]; ok {
+		return leaf.path
+	}
+	return ""
+}
 
 // AddInput credits n input tokens to the leaf and every ancestor, updates
 // the wallet (if configured) and the per-provider total.
