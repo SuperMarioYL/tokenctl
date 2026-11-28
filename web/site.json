@@ -173,8 +173,8 @@
           "en": "Configuration"
         },
         "body": {
-          "zh": "完整示例见 [tokenctl.example.yaml](configs/tokenctl.example.yaml)。tree 定义 name/weight/budget/children，api_keys 绑定 leaf；wallet 提供总上限。model_tiers 支持模型名正则、cost_multiplier 和层级预算；reset_policy 支持 hard/rollover/grace。pricing 供 export 估算费用。store.path 相对配置目录解析；TLS、listen 与 metrics 配置服务地址。",
-          "en": "See [tokenctl.example.yaml](configs/tokenctl.example.yaml). tree defines name/weight/budget/children and api_keys bind leaves; wallet supplies an aggregate ceiling. model_tiers supports model regexes, cost_multiplier and tier budgets; reset_policy supports hard/rollover/grace. pricing supplies export cost estimates. store.path is relative to the config directory; TLS, listen and metrics configure service addresses."
+          "zh": "完整示例见 [tokenctl.example.yaml](configs/tokenctl.example.yaml)。tree 定义 name/weight/budget/children，api_keys 绑定 leaf；wallet 提供总上限。model_tiers 支持模型名正则、cost_multiplier 和层级预算，tokenctl top 会单独列出每个层级的窗口用量；reset_policy 支持 hard/rollover/grace，未知字段在加载时直接报错。pricing 供 export 估算费用。store.path 相对配置目录解析；TLS、listen 与 metrics 配置服务地址。",
+          "en": "See [tokenctl.example.yaml](configs/tokenctl.example.yaml). tree defines name/weight/budget/children and api_keys bind leaves; wallet supplies an aggregate ceiling. model_tiers supports model regexes, cost_multiplier and tier budgets, and tokenctl top lists each tier's window usage separately; reset_policy supports hard/rollover/grace and rejects unknown fields at load. pricing supplies export cost estimates. store.path is relative to the config directory; TLS, listen and metrics configure service addresses."
         }
       }
     ]
@@ -246,8 +246,8 @@
       "en": "This example does not validate SSE metering, online preemption or live-provider connectivity; each needs integration validation in its environment."
     },
     {
-      "zh": "export 需要独占读取 BoltDB 存储文件，无法在 tokenctl up 运行期间读取同一文件；核对时需先停止代理，或对存储副本执行 export。",
-      "en": "export needs the BoltDB store file, which a running tokenctl up holds exclusively; stop the proxy, or point the export at a copy of the store, to reconcile."
+      "zh": "export 需要独占读取 BoltDB 存储文件，无法在 tokenctl up 运行期间读取同一文件；核对时需先停止代理，或对存储副本执行 export。存储文件不存在时 export 直接报错，不会输出一份空的月度账单。",
+      "en": "export needs the BoltDB store file, which a running tokenctl up holds exclusively; stop the proxy, or point the export at a copy of the store, to reconcile. A store file that does not exist is an error, not an empty monthly bill."
     }
   ],
   "footer": {
