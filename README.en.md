@@ -9,7 +9,7 @@
 
 **Configure organization, team and developer token budgets, attribute proxy usage, control admission and expose runtime metrics.**
 
-`v0.17.0` · `Go 1.24+` · [Apache-2.0](LICENSE)
+`v0.18.0` · `Go 1.24+` · [Apache-2.0](LICENSE)
 
 [Website](https://tokenctl.lei6393.com) · [Demo record](docs/demo-results.json)
 

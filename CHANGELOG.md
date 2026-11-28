@@ -6,6 +6,82 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-11-29
+
+Correctness + provenance fix iteration, fixes-only. Re-grilling the shipped
+v0.17.0 tree (HEAD fb44fe4) by building and executing the binary reproduced four
+defects in shipped behaviour: a read-side reconciliation that manufactured its
+own empty success, a fail-open config typo path inside `reset_policy`, a `top`
+view that silently dropped the per-model-tier counters it advertises, and one
+release surface the version-lockstep guard still did not read.
+
+### Fixed
+- **`tokenctl export` reconciled a store it had just created.** `runExport`
+  handed `cfg.Store.Path` straight to `store.Open` (cmd/tokenctl/export.go:69),
+  and `store.Open` creates the BoltDB file and its buckets on demand
+  (internal/store/state.go:81-121) — correct for `tokenctl up`, wrong for the
+  documented read side. A mistyped `store.path`, a config copied to a host that
+  never ran the proxy, or a fresh checkout therefore produced a header-only
+  spend table with exit status 0: a confident "$0 for this window" on the
+  finance-reconciliation surface. Reproduced on the shipped v0.17.0
+  (2026-11-28): `tokenctl export -c tokenctl.yaml --window 2026-11` in a
+  directory holding only the config printed
+  `team,provider,model_tier,...` and exited 0, leaving a 128 KiB
+  `tokenctl.db` behind. Fix: stat the store first and fail with an actionable
+  error naming the path (the "another process holds it" case was already
+  handled by the `store.ErrLocked` branch); `store.Open` is left alone so the
+  proxy's boot path still creates the store (HIGH).
+- **A typo inside `reset_policy` loaded silently.** `ResetPolicy.UnmarshalYAML`
+  decoded its mapping branch with `value.Decode((*raw)(p))`
+  (internal/config/config.go:170), and `yaml.Node.Decode` builds its own
+  decoder — it does not inherit the `KnownFields(true)` set on the config
+  decoder (config.go:201). Unknown keys inside `reset_policy` were therefore
+  dropped without a word while the identical typo one level up
+  (`store.pth`) failed closed: `reset_policy: {mode: hard, grase_period: 10m}`
+  loaded as a plain hard reset. Reproduced on the shipped v0.17.0: the config
+  loaded and the command failed later on the snapshot fetch, not on a parse
+  error. Fix: walk the mapping's `Content` and switch on
+  `mode` / `rollover_cap_pct` / `grace_period`, rejecting anything else by name;
+  the bare-scalar form and both mapping shapes behave as before. This closes the
+  typo half of `fix-reset-policy-mode-field-mismatch`, which could only reject
+  fields that reached the validator (MEDIUM).
+- **`tokenctl top` dropped the per-model-tier counters.** `Tree.Snapshot` serves
+  `tiers` (`budget.TierStat`, internal/budget/tree.go:1170) and `TierStat`'s
+  doc-comment says it is "used by `tokenctl top`" (tree.go:514-516), but
+  `topSnapshot` had no matching field (cmd/tokenctl/main.go:255-264) and
+  `renderTop` printed only the wallet, groups and provider totals. A tier
+  sub-ceiling denies independently of every node budget, so the live view could
+  show every group `ok (0%)` while each request on that model was 429'd with
+  `X-TokenCtl-Reason: budget_exceeded_tier`, with nothing naming the tier.
+  Reproduced on the shipped v0.17.0 with one `opus` tier: `/v1/snapshot` returned
+  `"tiers":[{"name":"opus","budget_tokens":100000,...}]` and `tokenctl top
+  --once` printed no tier line. Fix: decode `tiers` into a `topTier` slice and
+  render a "by model tier:" block (usage, fraction, in-flight), omitted when no
+  tiers are configured — the same wire-field/struct drift
+  `fix-tokenctl-top-drops-preempt-count` closed for preempts (MEDIUM).
+- **The recorded demo provenance still claimed v0.15.0, and its input hash was
+  never verified.** `docs/demo-results.json:2` said `"version": "0.15.0"` while
+  `VERSION` said `v0.17.0`; the file is the record the product site quotes as
+  its "actual demo output" (`web/site.json` `meta.demo_source`, rendered by
+  `docs/render_presentation.py:26`), and
+  `TestVersionLockstepAcrossReleaseSurfaces` pinned `VERSION`, both READMEs and
+  `web/site.json` but never this file, so the v0.16.0 and v0.17.0 bumps both
+  left it behind. Its `inputs[0].sha256` was likewise never recomputed, so an
+  edited demo could ship a provenance hash that no longer names the recorded
+  source. Reproduced on the shipped v0.17.0: `grep '"version"'
+  docs/demo-results.json` returned `0.15.0`, while re-running
+  `go run ./examples/presentation-demo` produced output byte-identical to the
+  record and `shasum -a 256 examples/presentation-demo/main.go` matched the
+  recorded hash — only the version label had drifted. Fix: re-record the
+  release tag, extend the lockstep guard to assert the version and recompute
+  every recorded input hash, and add a test that replays the recorded command
+  and compares its stdout to the recorded output byte for byte (LOW).
+
+### Changed
+- Version surfaces bumped in lock-step to v0.18.0: `VERSION`, `main.Version`
+  (and its link-time example), `cmd/tokenctl/version_flag_test.go`, both README
+  release badges and `web/site.json` `meta.content_version` / footer tag.
+
 ## [0.17.0] - 2026-10-24
 
 Correctness + provenance fix iteration, fixes-only. Re-grilling the shipped

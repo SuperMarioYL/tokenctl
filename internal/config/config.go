@@ -157,17 +157,48 @@ type ResetPolicy struct {
 // UnmarshalYAML accepts reset_policy as either a bare scalar (e.g.
 // `reset_policy: hard`) or a mapping (`reset_policy: {mode: rollover,
 // rollover_cap_pct: 50}`). A bare scalar populates Mode.
+//
+// The mapping branch is decoded field by field rather than via
+// value.Decode(&raw): yaml.Node.Decode builds its own decoder, so it does NOT
+// inherit the KnownFields(true) set on the Config decoder in Load, and a
+// misspelled field (grase_period, rollover_cap_pctt) used to be dropped
+// silently — the config then loaded as whatever the surviving fields implied
+// and the operator's intended grace/rollover policy never existed
+// (fix_reset_policy_unknown_field_typo_fail_open). Rejecting unknown keys here
+// makes config loading uniformly fail-closed on typos.
 func (p *ResetPolicy) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.ScalarNode {
+	switch value.Kind {
+	case yaml.ScalarNode:
 		var s string
 		if err := value.Decode(&s); err != nil {
 			return err
 		}
 		p.Mode = s
 		return nil
+	case yaml.MappingNode:
+	default:
+		return errors.New("reset_policy: want a mode string (e.g. hard) or a mapping")
 	}
-	type raw ResetPolicy
-	return value.Decode((*raw)(p))
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		key, val := value.Content[i], value.Content[i+1]
+		switch key.Value {
+		case "mode":
+			if err := val.Decode(&p.Mode); err != nil {
+				return fmt.Errorf("reset_policy.mode: %w", err)
+			}
+		case "rollover_cap_pct":
+			if err := val.Decode(&p.RolloverCapPct); err != nil {
+				return fmt.Errorf("reset_policy.rollover_cap_pct: %w", err)
+			}
+		case "grace_period":
+			if err := val.Decode(&p.GracePeriod); err != nil {
+				return fmt.Errorf("reset_policy.grace_period: %w", err)
+			}
+		default:
+			return fmt.Errorf("reset_policy: unknown field %q (want mode, rollover_cap_pct or grace_period)", key.Value)
+		}
+	}
+	return nil
 }
 
 // PricingConfig is the per-model per-1M-tokens price table used by

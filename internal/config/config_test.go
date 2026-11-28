@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -267,5 +268,95 @@ totally_unknown_top_level_field: 42
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.yaml")); err == nil {
 		t.Fatal("expected error for missing file, got nil")
+	}
+}
+
+// TestLoadRejectsUnknownResetPolicyField is the
+// fix_reset_policy_unknown_field_typo_fail_open regression. ResetPolicy has a
+// custom UnmarshalYAML, and its mapping branch decoded through
+// yaml.Node.Decode — which builds its own decoder and therefore ignores the
+// KnownFields(true) set on the Config decoder in Load. A misspelled field
+// inside reset_policy was silently dropped while the identical typo one level
+// up (store.pth) failed closed, so a config asking for a grace period could
+// load as a plain hard reset with no error at all.
+//
+// Against the pre-fix code this FAILS: Load returns nil and cfg loads.
+func TestLoadRejectsUnknownResetPolicyField(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tokenctl.yaml")
+	body := `
+providers:
+  - name: claude
+    upstream: https://api.anthropic.com
+tree:
+  name: org
+  budget:
+    tokens: 10000
+    window: 1h
+  reset_policy:
+    mode: hard
+    grase_period: 10m
+  children:
+    - name: dev
+      budget:
+        tokens: 1000
+        window: 1h
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("Load accepted an unknown reset_policy field (grase_period), want a fail-closed parse error")
+	}
+	if !strings.Contains(err.Error(), "grase_period") {
+		t.Errorf("Load err = %v, want it to name the unknown field so the typo is findable", err)
+	}
+}
+
+// TestLoadAcceptsKnownResetPolicyShapes pins the three documented reset_policy
+// forms (bare scalar and both mapping shapes) so the strict field walk above
+// cannot start rejecting valid configs.
+func TestLoadAcceptsKnownResetPolicyShapes(t *testing.T) {
+	cases := map[string]string{
+		"bare_scalar": "reset_policy: hard",
+		"rollover": `reset_policy:
+    mode: rollover
+    rollover_cap_pct: 50`,
+		"grace": `reset_policy:
+    mode: grace
+    grace_period: 10m`,
+	}
+	for name, reset := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "tokenctl.yaml")
+			body := `
+providers:
+  - name: claude
+    upstream: https://api.anthropic.com
+tree:
+  name: org
+  budget:
+    tokens: 10000
+    window: 1h
+  ` + reset + `
+  children:
+    - name: dev
+      budget:
+        tokens: 1000
+        window: 1h
+`
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load(%s) returned error: %v", name, err)
+			}
+			if cfg.Tree.ResetPolicy == nil || cfg.Tree.ResetPolicy.Mode == "" {
+				t.Fatalf("Load(%s): reset_policy not populated: %+v", name, cfg.Tree.ResetPolicy)
+			}
+		})
 	}
 }

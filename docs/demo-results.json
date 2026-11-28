@@ -1,5 +1,5 @@
 {
-  "version": "0.15.0",
+  "version": "0.18.0",
   "scope": "Production hierarchical budget admission and accounting with explicitly supplied synthetic counters (3 input + 7 output against a 10-token budget). No proxy stream, external provider or actual billing is exercised.",
   "inputs": [
     {

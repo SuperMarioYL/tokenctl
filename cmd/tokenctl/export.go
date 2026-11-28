@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/signal"
 	"regexp"
 	"syscall"
@@ -65,6 +66,18 @@ func runExport(ctx context.Context, cmd *cobra.Command, cfgPath, window, format 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
+	}
+	// A missing store is NOT an empty window. store.Open creates the BoltDB file
+	// (and its buckets) on demand, which is right for `tokenctl up` but wrong
+	// here: the export would scan a store it just created, emit a header-only
+	// spend table and exit 0, turning a mistyped store.path or a never-run host
+	// into a confident "$0 for this month" on the finance-reconciliation surface
+	// (fix_export_reconciles_a_store_it_created).
+	if _, err := os.Stat(cfg.Store.Path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("store %s does not exist — nothing to reconcile (has `tokenctl up` ever run against %s?)", cfg.Store.Path, cfgPath)
+		}
+		return fmt.Errorf("stat store %s: %w", cfg.Store.Path, err)
 	}
 	state, err := store.Open(cfg.Store.Path)
 	if err != nil {

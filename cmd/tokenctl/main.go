@@ -33,9 +33,9 @@ import (
 
 // Version is the binary's release tag. Overridable at link time:
 //
-//	go build -ldflags "-X main.Version=v0.17.0 -X main.Commit=$(git rev-parse --short HEAD)"
+//	go build -ldflags "-X main.Version=v0.18.0 -X main.Commit=$(git rev-parse --short HEAD)"
 var (
-	Version = "v0.17.0"
+	Version = "v0.18.0"
 	Commit  = "unknown"
 )
 
@@ -261,6 +261,21 @@ type topSnapshot struct {
 	Throttles   int64       `json:"throttles_total"`
 	Preempts    int64       `json:"preempts_total"`
 	Providers   []topByName `json:"providers,omitempty"`
+	// Tiers mirrors the tree's per-model-tier windowed counters (budget.TierStat,
+	// served as `tiers` on /v1/snapshot). Decoding it is what makes a
+	// budget_exceeded_tier deny explicable from `tokenctl top`: the tier
+	// sub-ceiling is enforced independently of every node budget, so without this
+	// block every group can read "ok (0%)" while every request on that model is
+	// 429'd (fix_top_drops_model_tier_counters).
+	Tiers []topTier `json:"tiers,omitempty"`
+}
+
+// topTier is one model-tier's current-window view, matching budget.TierStat.
+type topTier struct {
+	Name           string `json:"name"`
+	BudgetTokens   int64  `json:"budget_tokens"`
+	ConsumedTokens int64  `json:"consumed_tokens"`
+	InFlight       int64  `json:"in_flight"`
 }
 
 type topGroup struct {
@@ -367,6 +382,23 @@ func renderTop(out io.Writer, snap *topSnapshot) {
 		fmt.Fprintln(out, "by provider:")
 		for _, p := range snap.Providers {
 			fmt.Fprintf(out, "  %-12s  %s\n", p.Name, humanTokens(p.ConsumedTokens))
+		}
+	}
+	// Per-model-tier counters: a tier's sub-ceiling is enforced independently of
+	// every node budget, so this is the only place `tokenctl top` can show why a
+	// model is being denied while all groups read "ok"
+	// (fix_top_drops_model_tier_counters). Omitted entirely when no model_tiers
+	// are configured, matching the snapshot's omitempty.
+	if len(snap.Tiers) > 0 {
+		fmt.Fprintln(out, strings.Repeat("─", 80))
+		fmt.Fprintln(out, "by model tier:")
+		for _, t := range snap.Tiers {
+			usage := humanTokens(t.ConsumedTokens)
+			if t.BudgetTokens > 0 {
+				usage = fmt.Sprintf("%s / %s = %.0f%%", humanTokens(t.ConsumedTokens),
+					humanTokens(t.BudgetTokens), 100*float64(t.ConsumedTokens)/float64(t.BudgetTokens))
+			}
+			fmt.Fprintf(out, "  %-12s  %s  in-flight=%d\n", t.Name, usage, t.InFlight)
 		}
 	}
 }

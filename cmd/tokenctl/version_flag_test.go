@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,7 +15,7 @@ import (
 )
 
 // TestVersionFlag is the m4 release-hardening regression: `tokenctl --version`
-// prints the bare release tag (`tokenctl v0.17.0`) so release-pinning scripts
+// prints the bare release tag (`tokenctl v0.18.0`) so release-pinning scripts
 // can grep a single line, and the `tokenctl version` subcommand surfaces the
 // same tag with the richer commit / OS / toolchain detail. Both must agree on
 // the tag.
@@ -28,7 +31,7 @@ func TestVersionFlag(t *testing.T) {
 			t.Fatalf("Execute(--version): %v", err)
 		}
 		got := out.String()
-		want := "tokenctl v0.17.0\n"
+		want := "tokenctl v0.18.0\n"
 		if got != want {
 			t.Fatalf("--version output = %q, want %q (also stderr=%q)", got, want, errOut.String())
 		}
@@ -44,8 +47,8 @@ func TestVersionFlag(t *testing.T) {
 			t.Fatalf("Execute(version): %v", err)
 		}
 		got := out.String()
-		if !strings.HasPrefix(got, "tokenctl v0.17.0") {
-			t.Fatalf("version subcommand output = %q, want prefix %q", got, "tokenctl v0.17.0")
+		if !strings.HasPrefix(got, "tokenctl v0.18.0") {
+			t.Fatalf("version subcommand output = %q, want prefix %q", got, "tokenctl v0.18.0")
 		}
 		// The subcommand carries the toolchain detail the bare --version flag omits.
 		if !strings.Contains(got, "commit") {
@@ -58,8 +61,8 @@ func TestVersionFlag(t *testing.T) {
 // file and publish step depend on. Bumping it without a release is a release-
 // engineering error this test catches at CI time.
 func TestVersionConstantPinsReleaseTag(t *testing.T) {
-	if Version != "v0.17.0" {
-		t.Fatalf("main.Version = %q, want %q (bump in lock-step with VERSION)", Version, "v0.17.0")
+	if Version != "v0.18.0" {
+		t.Fatalf("main.Version = %q, want %q (bump in lock-step with VERSION)", Version, "v0.18.0")
 	}
 }
 
@@ -100,6 +103,99 @@ func TestVersionLockstepAcrossReleaseSurfaces(t *testing.T) {
 	}
 	if want := strings.TrimPrefix(Version, "v"); site.Meta.ContentVersion != want {
 		t.Errorf("web/site.json meta.content_version = %q, want %q (the bare form, without the leading \"v\")", site.Meta.ContentVersion, want)
+	}
+
+	// docs/demo-results.json is the provenance record the product site quotes as
+	// its "actual demo output" (web/site.json meta.demo_source), and it was the
+	// one release surface this guard did not read: it still said 0.15.0 through
+	// the v0.16.0 and v0.17.0 bumps
+	// (fix_demo_provenance_version_and_hash_unlocked).
+	demo := readDemoProvenance(t, root)
+	if want := strings.TrimPrefix(Version, "v"); demo.Version != want {
+		t.Errorf("docs/demo-results.json version = %q, want %q (the bare release tag)", demo.Version, want)
+	}
+	// Every recorded input must still be the file it names at the hash it records,
+	// so the output attributed to this release provably came from this source.
+	for i, in := range demo.Inputs {
+		got := sha256File(t, filepath.Join(root, in.Path))
+		if got != in.SHA256 {
+			t.Errorf("docs/demo-results.json inputs[%d].sha256 = %q, but %s hashes to %q — re-record the demo or refresh the provenance hash",
+				i, in.SHA256, in.Path, got)
+		}
+	}
+}
+
+// demoProvenance is the shape of docs/demo-results.json used by the release
+// guard and by TestDemoProvenanceMatchesRecordedOutput.
+type demoProvenance struct {
+	Version string `json:"version"`
+	Inputs  []struct {
+		Path   string `json:"path"`
+		SHA256 string `json:"sha256"`
+	} `json:"inputs"`
+	Steps []struct {
+		Command  string `json:"command"`
+		Output   string `json:"output"`
+		ExitCode int    `json:"exit_code"`
+	} `json:"steps"`
+}
+
+func readDemoProvenance(t *testing.T, root string) demoProvenance {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "docs", "demo-results.json"))
+	if err != nil {
+		t.Fatalf("read docs/demo-results.json: %v", err)
+	}
+	var demo demoProvenance
+	if err := json.Unmarshal(raw, &demo); err != nil {
+		t.Fatalf("parse docs/demo-results.json: %v", err)
+	}
+	return demo
+}
+
+func sha256File(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// TestDemoProvenanceMatchesRecordedOutput replays the recorded demo command and
+// compares stdout to the recorded output byte for byte. The README and the
+// product site present docs/demo-results.json as actual run output, so the
+// recorded bytes must be reproducible from the recorded source — otherwise the
+// provenance record is a claim rather than evidence
+// (fix_demo_provenance_version_and_hash_unlocked).
+func TestDemoProvenanceMatchesRecordedOutput(t *testing.T) {
+	root := filepath.Join("..", "..")
+	demo := readDemoProvenance(t, root)
+	if len(demo.Steps) == 0 {
+		t.Fatal("docs/demo-results.json records no steps")
+	}
+
+	for i, step := range demo.Steps {
+		// The recorded command is `go run <package>`; split it so the package path
+		// is an argument rather than a shell string.
+		fields := strings.Fields(step.Command)
+		if len(fields) != 3 || fields[0] != "go" || fields[1] != "run" {
+			t.Fatalf("steps[%d].command = %q, want the `go run <pkg>` form this test can replay with args", i, step.Command)
+		}
+		cmd := exec.Command(fields[0], fields[1], fields[2])
+		cmd.Dir = root
+		cmd.Env = os.Environ()
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("replay %q: %v (stderr: %s)", step.Command, err, stderr.String())
+		}
+		if stdout.String() != step.Output {
+			t.Errorf("replay %q output differs from the recorded output:\n got: %q\nwant: %q",
+				step.Command, stdout.String(), step.Output)
+		}
 	}
 }
 

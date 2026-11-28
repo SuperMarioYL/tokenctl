@@ -408,3 +408,69 @@ api_keys:
 		t.Errorf("runExport wrote %q to stdout on the lock failure, want nothing", out.String())
 	}
 }
+
+// TestExportCLIMissingStoreRejected is the fix_export_reconciles_a_store_it_created
+// regression. runExport fed cfg.Store.Path straight to store.Open, which creates
+// the BoltDB file (and its buckets) on demand — right for `tokenctl up`, wrong
+// for a read-side reconciliation. Against a mistyped store.path, a config copied
+// to a host that never ran the proxy, or a fresh checkout, the export therefore
+// scanned the empty store it had just created and printed a header-only spend
+// table with exit status 0: a confident "$0 for this window" presented as a
+// successful reconciliation.
+//
+// Against the pre-fix code this FAILS twice: runExport returns nil (not an
+// error), and the store file it was told to read exists afterwards.
+func TestExportCLIMissingStoreRejected(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "tokenctl.yaml")
+	missingDB := filepath.Join(dir, "never-created.db")
+
+	cfg := `version: v0.1
+listen: ":8080"
+store:
+  path: never-created.db
+metrics:
+  listen: ":9090"
+  path: /metrics
+providers:
+  - name: claude
+    upstream: https://api.anthropic.com
+tree:
+  name: acme
+  weight: 100
+  budget:
+    tokens: 1000000
+    window: 24h
+api_keys:
+  - key: alice-key
+    group: acme
+`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if _, err := os.Stat(missingDB); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("precondition: %s must not exist, Stat err = %v", missingDB, err)
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+
+	err := runExport(context.Background(), cmd, cfgPath, "2026-08", "csv")
+	if err == nil {
+		t.Fatalf("runExport reconciled a store that does not exist (out=%q), want an error", out.String())
+	}
+	for _, want := range []string{missingDB, "does not exist"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("runExport err = %v, want it to name the missing store path and what happened", err)
+		}
+	}
+	if out.Len() != 0 {
+		t.Errorf("runExport wrote %q on the missing-store failure, want nothing (an empty table reads as $0 spend)", out.String())
+	}
+	// The read path must not leave a store behind: creating it is what turned a
+	// typo into a plausible-looking empty reconciliation.
+	if _, statErr := os.Stat(missingDB); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("runExport created %s while reconciling (Stat err = %v); a read must not create the store", missingDB, statErr)
+	}
+}
